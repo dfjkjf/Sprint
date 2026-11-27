@@ -31,15 +31,21 @@ sort: 4
 
 ## 2. 文档原话
 
+来源：transport 可观测性文档
+
 > “默认不计量（热路径近零开销），viewer 驱动按需开关——不观测时不付计数/时钟成本。”
 
 > “DDS 控制路径走裸 libddsc，不经 rcl/rmw，ros2_tracing 在这里是盲的。”
+
+来源：transport 可观测性文档（指标字段）
 
 > “各阶段时间不是某一侧单独测到的，而是两端各自打时间戳、再拼起来。”
 
 > “‘DDS 传输层’这段延迟是减法推出来的，不是直接测的。”
 
 > “跨机 DDS 必须时钟同步（NTP / PTP）。”
+
+来源：transport README（覆盖范围）
 
 > “transport 不统一全栈通信。感知数据、录像、可视化桥接等 ROS2-native 路径走原生 rclcpp，不经本层——这是有意取舍。”
 
@@ -66,11 +72,15 @@ auto pub = jiqiren::transport::dds::MakePublisher<SensorData>(
     {"sensor/imu"}, cfg.dds);
 ```
 
+来源：transport README（类型约束）
+
 **注意文档时效**：`architecture.md` 仍以 `Channel` 门面为主要视角，README 已写“直连后端工厂头，不经中间门面”。面试时以当前 README 和工厂代码为准。
 
 ---
 
 ## 4. 源码摘录 A：编译期消息约束
+
+代码摘录：DDS 工厂入口
 
 ```cpp
 template <class Msg>
@@ -104,6 +114,8 @@ std::unique_ptr<Publisher<Msg>> MakePublisher(
 ---
 
 ## 5. 源码摘录 B：Participant 按 domain 池化
+
+代码摘录：Participant 池化
 
 ```cpp
 static std::shared_ptr<DdsBackend> GetOrCreate(uint32_t domain_id)
@@ -151,6 +163,8 @@ static std::shared_ptr<DdsBackend> GetOrCreate(uint32_t domain_id)
 
 ## 6. 源码摘录 C：QoS 预设
 
+代码摘录：QoS 预设
+
 | Profile | Reliability | History | Durability |
 |---|---|---|---|
 | `default` | Reliable | KeepLast(10) | Volatile |
@@ -184,6 +198,8 @@ if (profile == "sensor_data") {
 ---
 
 ## 7. 源码摘录 D：Publish 热路径与 Header 注入
+
+代码摘录：Publish 热路径
 
 ```cpp
 if constexpr (kIsRawDdsCarrier<Msg>) {
@@ -233,6 +249,8 @@ if constexpr (kIsRawDdsCarrier<Msg>) {
 
 ## 8. 源码摘录 E：WaitSet 接收与 loan 归还
 
+代码摘录：metrics 开关与 take 批量
+
 ```cpp
 waitset_ = dds_create_waitset(backend_->participant());
 if (waitset_ > 0) {
@@ -279,6 +297,8 @@ DrainQueue();
 
 ## 9. 源码摘录 F：析构顺序
 
+代码摘录：析构顺序
+
 ```cpp
 running_.store(false);
 if (waitset_ > 0) {
@@ -323,6 +343,8 @@ DDS 中间段 ≈ latency_ns - write_ns
 
 ### 10.2 固定对数直方图
 
+代码摘录：直方图桶
+
 ```cpp
 inline constexpr std::uint64_t kLatencyBucketUpperNs[] = {
     1'000, 2'000, 4'000, 8'000,
@@ -350,6 +372,8 @@ inline constexpr std::uint64_t kLatencyBucketUpperNs[] = {
 
 ### 10.3 seq-gap 丢帧
 
+代码摘录：seq-gap
+
 ```cpp
 if (prev_seq_.has_value() && *seq > *prev_seq_ + 1) {
   const std::uint64_t gap = *seq - *prev_seq_ - 1;
@@ -368,6 +392,8 @@ prev_seq_ = *seq;
 
 ### 10.4 SnapshotAndReset 的并发窗口
 
+代码摘录：SnapshotAndReset
+
 当前流程：
 
 1. exchange 普通窗口计数；
@@ -383,9 +409,19 @@ prev_seq_ = *seq;
 
 这适合作为“并发快照”面试题。改进方向可以讨论双缓冲直方图、每桶 exchange、版本号快照或短暂停写，但都要权衡热路径成本。
 
+### 10.5 数据口径补充
+
+- `20-40ns` 是文档写的性能契约：每消息热路径 ≤3 个 relaxed atomic + 1 次 steady_clock，不是 benchmark 结果。
+- “近零开销”是定性描述：gate 关闭时只多一次 atomic load；没有绝对耗时。
+- 文档定义 P50/P95/P99，但没有给出具体测试结果；直方图覆盖 1μs~128ms，分位数取桶上界，有粒度误差。
+- 1s flush、建议 100~500ms 刷新周期是配置建议，不是延迟数据。
+- 目前没有 P99、CPU、内存占用的原始测量输出；面试不能说“我测到 20-40ns”。
+
 ---
 
 ## 11. Domain 200：配置治理案例
+
+代码摘录：Domain 常量
 
 ```cpp
 inline constexpr uint32_t kDdsDomainId = 200;
@@ -406,6 +442,8 @@ inline constexpr uint32_t kDdsDomainId = 200;
 ---
 
 ## 12. CycloneDDS + iceoryx 配置
+
+配置摘录：CycloneDDS XML
 
 ```xml
 <PubSubMessageExchange type="iox"

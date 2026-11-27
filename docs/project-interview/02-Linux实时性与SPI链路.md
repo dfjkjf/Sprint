@@ -41,13 +41,19 @@ LCM 命令回调（普通线程）
 
 > “HAL不做绑核是因为本身资源消耗极少，绑核之后，资源是极大的浪费。”
 
+源码事实：SPI 插件头文件
+
 > “事件驱动：每次上游指令触发一次 SPI 交换后立即发送状态。”
 
 > “数据流（单帧完整链路，事件驱动，无定时轮询）。”
 
+源码事实：调度配置
+
 - 默认调度字符串是 `SCHED_FIFO:80`；
 - 支持 `FIFO/SCHED_FIFO`、`RR/SCHED_RR`；
 - 无效配置会退化为 `SCHED_OTHER:0`。
+
+源码事实：绑核与失败降级
 
 - 默认绑到 CPU 6；
 - 可由 `thread_cfg_.cpus` 覆盖；
@@ -60,6 +66,8 @@ LCM 命令回调（普通线程）
 ---
 
 ## 3. 源码摘录 A：实时线程配置
+
+代码摘录：RtThreadConfig
 
 ```cpp
 struct RtThreadConfig
@@ -84,6 +92,7 @@ explicit RtThreadExecutor(RtThreadConfig config)
 ```
 
 配置应用：
+
 ```cpp
 if (!config_.name.empty()) {
   auto r = ThreadUtils::SetCurrentThreadName(config_.name);
@@ -114,6 +123,8 @@ if (!config_.sched_str.empty()) {
 
 ## 4. 源码摘录 B：这个“实时执行器”并不硬实时
 
+代码摘录：Post 入队
+
 ```cpp
 void Post(std::function<void()> task) override
 {
@@ -127,6 +138,7 @@ void Post(std::function<void()> task) override
 ```
 
 任务循环：
+
 ```cpp
 while (true) {
   std::function<void()> task;
@@ -163,6 +175,8 @@ while (true) {
 
 ## 5. 源码摘录 C：HAL 的线程边界与事件驱动链路
 
+代码摘录：HAL 事件驱动数据流
+
 ```text
 LCM 网络收到 joint_cmd
   ↓
@@ -193,6 +207,8 @@ LCM 网络发出 joint_state
 ---
 
 ## 6. 源码摘录 D：CAS 合并唤醒
+
+代码摘录：CAS 合并唤醒
 
 ```cpp
 if (spi_safety_.IsOutputLocked()) {
@@ -227,6 +243,8 @@ if (command_task_pending_.compare_exchange_strong(
 ---
 
 ## 7. 源码摘录 E：清 pending 前的二次检查
+
+代码摘录：清 pending 前的二次检查
 
 ```cpp
 if (!handled) {
@@ -267,6 +285,8 @@ RT: 直接返回                                       ← 命令无人处理
 
 ## 8. 源码摘录 F：用 reply_seq 关联真实往返
 
+代码摘录：发送时间缓存
+
 ```cpp
 // 当前 ProcessCommand 处理的 cmd.header.seq 未必等于本帧 Exchange
 // 收回的 reply_seq（SPI 多周期滞后），不能用 cmd.header.seq 查表。
@@ -302,6 +322,8 @@ return 0;
 
 ## 9. 源码摘录 G：延迟分解
 
+代码摘录：四段延迟
+
 ```cpp
 const int64_t round_trip_us = (t_send_done - t_cmd_send) / 1000;
 const int64_t dispatch_lag_us = (t_dispatch - t_cmd_send) / 1000;
@@ -330,9 +352,29 @@ t_cmd_send        t_dispatch          t_spi_done        t_send_done
 - cache miss 时每帧 `LOG_ERROR`，在 RT 路径上可能制造额外抖动；
 - 源码注释中的“约 820μs”不是你的个人实测。
 
+### 9.1 数据口径补充
+
+| 数据 | 口径 |
+|---|---|
+| dispatch 180μs / SPI 610μs / send 30μs / total 820μs | HAL 运维文档自称在 preempt_rt、SCHED_FIFO:95、30MHz SPI、800B 帧、双 master 串行条件下实测；不是你的复现结果 |
+| 12 / 430 / 35 / 477μs | 文档中的示例日志，不代表固定性能 |
+| ≈427μs | 800B × 2 / 30MHz × 8 的理论下限，不含驱动、调度和协议开销 |
+| 400 / 900 / 100 / 1300μs | 告警阈值，不是正常值；1300 约等于 820 的 1.5 倍 |
+| 500 帧 ≈ 1s @500Hz | 统计窗口；不要拿单次 max 当 P99 |
+
+口径冲突：
+
+- 文档写 `SCHED_FIFO:95`，当前源码默认 `80`；
+- 文档写“不绑核”，当前 SPI 默认绑 CPU 6；
+- 文档写 1kHz，当前代码是事件驱动，不是固定周期轮询。
+
+面试只说：“项目文档在特定条件下给出约 820μs 的参考值，我没有复现实验。”不要说“我测出 820μs”。
+
 ---
 
 ## 10. 源码摘录 H：连续 SPI 失败与 FATAL 锁存
+
+代码摘录：连续失败与 FATAL
 
 ```cpp
 ++master.exchange_failure_count;
@@ -361,6 +403,8 @@ if (master.consecutive_exchange_failure_count >=
 ---
 
 ## 11. 源码摘录 I：多源安全锁存
+
+代码摘录：多源安全锁存
 
 ```cpp
 enum Source : uint8_t

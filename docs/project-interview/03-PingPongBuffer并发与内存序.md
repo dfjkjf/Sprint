@@ -32,6 +32,8 @@ sort: 3
 
 ## 2. 源码摘录 A：写端发布
 
+代码摘录：写端发布
+
 ```cpp
 template <typename U>
 void WriteImpl(U &&v)
@@ -65,6 +67,8 @@ void WriteImpl(U &&v)
 ---
 
 ## 3. 源码摘录 B：三种读接口
+
+代码摘录：读接口与拷贝
 
 ```cpp
 uint64_t Sequence() const
@@ -113,6 +117,8 @@ bool TryReadNewer(uint64_t &last_seq, F &&f) const
 ---
 
 ## 4. 源码摘录 C：缓存行布局
+
+代码摘录：缓存行布局
 
 ```cpp
 struct alignas(64) Slot
@@ -206,6 +212,8 @@ Control ctrl_{};
 
 ## 7. 当前测试能证明什么
 
+测试代码：SPSC smoke test
+
 现有用例：
 
 1. `SequenceIncrements`：seq 递增；
@@ -230,6 +238,10 @@ EXPECT_GT(buf.Sequence(), 0u);
 - seq 回绕；
 - 无数据竞争；
 - 性能优于 mutex/SPSC ring。
+
+### 7.1 数据边界
+
+5000 次发布、reader 每 50μs 检查一次只是测试参数，不是吞吐或延迟结果；现有测试没有 benchmark，也没有 TSAN 结果。
 
 ---
 

@@ -36,10 +36,11 @@ sort: 1
 | Jetson RawImage | dma-buf/CUDA/EGL interop，失败回退 CPU | 固定大小 `RawImage` + loaned message | 依赖平台 buffer 类型与 interop 成功 |
 | MJPEG | 硬件编码写固定 scratch，再 `assign` 到消息 | 标准变长 `CompressedImage` | 减少分配，但不是 plain loaned-message 零拷贝 |
 
-
 ---
 
 ## 3. 文档原话：先保留项目自己的目标与约束
+
+来源：相机零拷贝设计文档
 
 > “目标是让像素数据从采集到消费全程不经过 CPU 拷贝。”
 
@@ -54,6 +55,8 @@ sort: 1
 ---
 
 ## 4. 源码摘录 A：固定消息布局是前提
+
+消息定义：
 
 ```msg
 uint32 width
@@ -78,6 +81,8 @@ uint8[19660800] data
 ---
 
 ## 5. 源码摘录 B：借用与发布的所有权接口
+
+代码摘录：ROS2 Publisher 的 loaned-message 封装
 
 ```cpp
 using LoanedMessage = rclcpp::LoanedMessage<Msg>;
@@ -114,6 +119,8 @@ void PublishLoaned(LoanedMessage &&loaned)
 ---
 
 ## 6. 源码摘录 C：两阶段写入与发布
+
+代码摘录：ZeroCopyPublisher 两阶段接口
 
 ### 6.1 BeginPublish：借 chunk、检查容量、暴露地址
 
@@ -187,6 +194,8 @@ BeginPublish
 
 ## 7. 源码摘录 D：RK3588 RGA 直写
 
+代码摘录：RK3588 RGA 直写
+
 ```cpp
 auto loan = publisher.BeginPublish(pub_w, pub_h, "RGBA");
 if (!loan.IsOk()) return PublishOutcome::FAILED;
@@ -218,6 +227,8 @@ publisher.FinishPublish(
 
 ## 8. 源码摘录 E：MIPI 当前仍有 CPU memcpy
 
+代码摘录：MIPI 当前发布路径
+
 ```cpp
 // TODO: 实现 true USERPTR zero-copy（ISP DMA 直写 Iceoryx）
 auto buf = publisher_->BeginPublish(hw_cfg_.width, hw_cfg_.height,
@@ -246,11 +257,15 @@ V4L2 MMAP buffer → CPU memcpy → Iceoryx chunk → loaned publish
 
 ## 9. 源码摘录 F：为什么 CompressedImage 不走 loaned message
 
+代码摘录：CompressedImage 的取舍
+
 ```cpp
 // 零拷贝取舍:标准 CompressedImage 含变长 data 数组,非 plain(fixed-size)类型,
 // rmw_cyclonedds_cpp 的 loaned-message 真零拷贝路径无法跳过 CDR 序列化。
 // 故此处走普通 Publish(unique_ptr) + 序列化路径。
 ```
+
+实际优化：
 
 ```cpp
 if (data_size > 0 && data_size <= impl_->scratch.size()) {
@@ -347,7 +362,25 @@ if (data_size > 0 && data_size <= impl_->scratch.size()) {
 
 ---
 
-## 12. 可自己做的三个小实验
+## 12. 相机数据口径补充
+
+> 以下数字来自项目设计文档或代码注释，不是你本人实测。引用时统一说“项目文档记载/设计目标”。
+
+| 数据 | 原始口径 | 面试用法 |
+|---|---|---|
+| USB 路径 ~2.1ms、MIPI <1ms | 设计对比；MIPI USERPTR 仍是 TODO，当前代码是 MMAP + CPU `memcpy` | 只能说“设计目标”，不能说“当前 MIPI 已做到 <1ms” |
+| MPP 替代 x264：20ms → 5ms，CPU 30% → <2% | 通用硬件方案对比，不是本项目同一硬件 A/B | 不能写成个人优化成果 |
+| 流水线 CPU <5%、多消费者 <6%、旧方案 <10% | 两个不同统计口径的设计预算，文档未附 `top/perf` 原始输出 | 不能混用，也不能说“我测出” |
+| 验收：CPU <10%、端到端 <5ms、WebRTC <200ms、双向控制 <50ms | 上线检查清单，文档中仍未勾选 | 只能当待验证指标 |
+| 原始图像 ~162GB/小时 → H264 ~1.8GB/小时，降低 90 倍 | 容量估算，不是实测 | 可以说“文档估算” |
+| Iceoryx ~420MB、V4L2 池 8×3MB≈24MB、缩放图 ~460KB | 内存池配置与容量估算 | 当配置值讲 |
+| RawImage 18.75MiB/帧 | 由 `19,660,800` 字节推导；文档写成 18.75MB，单位不严谨 | 说“约 18.75MiB”更准确 |
+
+补充：文档中的“拷贝 0 次/1 次”是按数据流定义的搬运次数，不是性能 benchmark；RGA 路径仍有一次 DMA 搬运。
+
+---
+
+## 13. 可自己做的三个小实验
 
 1. **拷贝成本实验**：对 3200×1536 RGBA 数据比较 `memcpy`、首次分配写入、复用缓冲写入，记录冷/热缓存差异。
 2. **chunk 池压力实验**：故意延迟消费者 release，观察 borrow 失败、丢帧计数和恢复后的行为。
@@ -357,7 +390,7 @@ if (data_size > 0 && data_size <= impl_->scratch.size()) {
 
 ---
 
-## 13. 面试红线
+## 14. 面试红线
 
 - 不把项目代码说成“我写的”。
 - 不把文档中的 `<1ms`、CPU 占用、拷贝次数说成个人实测。
